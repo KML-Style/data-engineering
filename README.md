@@ -119,17 +119,7 @@ Then open `http://localhost:8501` in your browser.
 
 ---
 
-## 4. Pipeline & Dashboard Visuals
-
-Screenshots are not included yet. Add them under `docs/images/` and embed them here when available:
-
-- Airflow DAG: `docs/images/airflow_dag.png`
-- dbt lineage and test run: `docs/images/dbt_lineage.png`
-- Streamlit dashboard: `docs/images/streamlit_dashboard.png`
-
----
-
-## 5. Modeling Notes
+## 4. Modeling Notes
 
 - **Idempotency:** Ingestion uses MongoDB upserts and cache-first checks; PostgreSQL Bronze uses `ON CONFLICT DO UPDATE`. The dbt `fact_declaration` model is rebuilt as a table (not incrementally materialized) and uses deterministic keys.
 - **Speaker Dimension (`dim_person`):** The current model assigns declarations to the **Unknown Member sentinel (`id = -1`, `Unknown Unidentified Speaker`)** rather than fabricating speaker identities. Speaker attribution is not implemented yet; an AI diarization/NER agent is planned.
@@ -137,7 +127,7 @@ Screenshots are not included yet. Add them under `docs/images/` and embed them h
 
 ---
 
-## 6. Analytical Query Results (Ligue 1 — 2024 Sample)
+## 5. Analytical Query Results (Ligue 1 — 2024 Sample)
 
 ### Global KPIs (Streamlit dashboard)
 - **Declarations analyzed:** 12
@@ -208,7 +198,7 @@ The channel counts are small, so treat this ranking as descriptive rather than r
 
 ---
 
-## 7. Team (Group 1 — INSA Lyon)
+## 6. Team (Group 1 — INSA Lyon)
 - **Nathan LEBRE** — Product Owner & Developer
 - **Anh Khoa BUI** — Tech Lead & Developer
 - **Dame DIENG** — Deliverable Quality Manager & Developer
