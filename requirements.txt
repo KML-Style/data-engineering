@@ -1,0 +1,6 @@
+feedparser
+requests
+trafilatura
+beautifulsoup4
+python-dateutil
+playwright
