@@ -81,8 +81,12 @@ MONGO_URI=<your-mongodb-uri>
 DW_HOST=postgres_dw
 DW_PORT=5432
 DW_DB=football_dw
-DW_USER=<your-dw-user>
+DW_USER=dw-user
 DW_PASSWORD=<your-dw-password>
+AIRFLOW__CORE__EXECUTOR=LocalExecutor
+AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=<your_sql_connection>
+AIRFLOW__CORE__LOAD_EXAMPLES=False
+AIRFLOW__WEBSERVER__SECRET_KEY=<your_secret_key>
 ```
 
 For the locally run Streamlit dashboard, optionally set `STREAMLIT_DW_HOST=localhost` and
