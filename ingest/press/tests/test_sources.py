@@ -1,235 +1,193 @@
 import unittest
-from contextlib import redirect_stdout
-from io import StringIO
-from pathlib import Path
-from tempfile import TemporaryDirectory
+from typing import Any, Iterable, Mapping
 from unittest.mock import Mock, patch
 
+from ingest.press import extractor as press_extractor
 from ingest.press import main as press_main
+from ingest.press.core import save_bronze
 from ingest.press.sources import (
-    BeINSource,
-    ListingSource,
+    MaxifootArchiveSource,
+    MAXIFOOT_ARCHIVE_MONTHS,
     SOURCES,
-    extract_bein_links,
 )
+from ingest.press.storage import PressStore
 
 
-class ListingSourceTests(unittest.TestCase):
-    def test_registered_sources_match_relevant_pages_only(self):
-        sources = {source.name: source for source in SOURCES}
+class MemoryStore:
+    def __init__(self):
+        self.bronze = {}
+        self.bronze_lists = {}
+        self.silver = {}
+        self.states = {}
 
-        footmercato = sources["Foot Mercato"]
-        fm_url = "https://www.footmercato.net/videos/123-entretien-avec-un-joueur"
-        self.assertIsNotNone(footmercato.matches(fm_url, "Interview du joueur"))
-        self.assertIsNone(footmercato.matches(fm_url, "Résumé du match"))
+    def ping(self) -> None:
+        pass
 
-        flash = sources["Foot Mercato Ligue 1"]
-        flash_url = "https://www.footmercato.net/a1234567890-article-de-ligue-1"
-        self.assertIsNotNone(flash.matches(flash_url))
-        self.assertIsNone(flash.matches(
-            "https://www.footmercato.net/videos/123-resume-de-match"
-        ))
+    def upsert_bronze_list(
+        self,
+        source_name: str,
+        articles: Iterable[Mapping[str, Any]],
+    ) -> None:
+        self.bronze_lists[source_name] = [article["id"] for article in articles]
 
-        uefa = sources["UEFA"]
-        uefa_url = (
-            "https://www.uefa.com/uefachampionsleague/video/"
-            "02aa-1234-5678-1000--press-conference/"
-        )
-        self.assertIsNotNone(uefa.matches(uefa_url, "Champions League press conference"))
-        self.assertIsNone(uefa.matches(uefa_url, "Match highlights"))
+    def upsert_bronze_articles(
+        self,
+        articles: Iterable[Mapping[str, Any]],
+    ) -> int:
+        count = 0
+        for article in articles:
+            self.bronze.setdefault(article["id"], {}).update(article)
+            count += 1
+        return count
 
-    def test_bein_source_uses_dedicated_collector_without_duplicate_bronze(self):
-        source = next(source for source in SOURCES if source.name == "beIN SPORTS")
-        self.assertIsInstance(source, BeINSource)
-        articles = [{"id": f"article-{index}"} for index in range(13)]
+    def bronze_content_ids(self, article_ids: list[str]) -> set[str]:
+        return {
+            article_id
+            for article_id in article_ids
+            if isinstance(self.bronze.get(article_id, {}).get("content"), str)
+        }
 
-        with patch("ingest.press.sources.collect_bein", return_value=articles) as collect:
-            self.assertEqual(source.collect(), articles)
+    def iter_bronze_articles(self) -> Iterable[dict[str, Any]]:
+        for article_id in sorted(self.bronze):
+            article = self.bronze[article_id]
+            if isinstance(article.get("content"), str):
+                yield dict(article)
 
-        collect.assert_called_once_with(include_videos=False, write_bronze=False)
+    def replace_bronze_article(self, article: Mapping[str, Any]) -> None:
+        self.bronze[article["id"]] = dict(article)
 
-    def test_collect_creates_articles_for_matching_links(self):
-        source = ListingSource(
-            "Test",
-            seeds=["https://example.test/videos/"],
-            path_re=r"/videos/\d+-[^/]+$",
-            title_re=r"interview",
-            tags=("video",),
-        )
-        links = [
-            {"title": "Interview joueur", "url": "https://example.test/videos/123-interview"},
-            {"title": "Résumé", "url": "https://example.test/videos/456-resume"},
-        ]
+    def get_silver_article(self, article_id: str) -> dict[str, Any] | None:
+        article = self.silver.get(article_id)
+        return dict(article) if article else None
 
-        class FakeLocator:
-            def evaluate_all(self, _script):
-                return links
+    def replace_silver_article(self, article: Mapping[str, Any]) -> None:
+        self.silver[article["id"]] = dict(article)
 
-        class FakePage:
-            def goto(self, *_args, **_kwargs):
-                pass
+    def delete_silver_article(self, article_id: str) -> None:
+        self.silver.pop(article_id, None)
 
-            def wait_for_timeout(self, _duration):
-                pass
+    def get_cleaning_state(self, article_id: str) -> dict[str, Any] | None:
+        state = self.states.get(article_id)
+        return dict(state) if state else None
 
-            def locator(self, _selector):
-                return FakeLocator()
+    def replace_cleaning_state(
+        self,
+        article_id: str,
+        state: Mapping[str, Any],
+    ) -> None:
+        self.states[article_id] = dict(state)
 
-        class FakeBrowser:
-            closed = False
 
-            def new_page(self, **_kwargs):
-                return FakePage()
-
-            def close(self):
-                self.closed = True
-
-        browser = FakeBrowser()
-
-        class FakeChromium:
-            def launch(self, **_kwargs):
-                return browser
-
-        class FakePlaywright:
-            chromium = FakeChromium()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                pass
-
-        with patch("playwright.sync_api.sync_playwright", return_value=FakePlaywright()):
-            with patch("ingest.press.sources.time.sleep"):
-                articles = source.collect()
-
-        self.assertEqual(len(articles), 1)
-        self.assertEqual(articles[0]["title"], "Interview joueur")
-        self.assertEqual(articles[0]["tags"], ["video"])
-        self.assertTrue(browser.closed)
-
-    def test_footmercato_flash_collects_all_article_links_in_its_panel(self):
-        source = ListingSource(
-            "Foot Mercato Ligue 1",
-            seeds=["https://www.footmercato.net/france/ligue-1/club#tabFlash"],
-            path_re=r"/a\d+-[^/]+$",
-            link_selector="#tabFlash a[href]",
-            tags=("article", "flash", "ligue-1"),
-        )
-        links = [
-            {"title": f"Article {index}", "url": f"https://www.footmercato.net/a{index}-article"}
-            for index in range(3)
-        ]
-
-        class FakeLocator:
-            def evaluate_all(self, _script):
-                return links
-
-        class FakePage:
-            selected = None
-
-            def goto(self, *_args, **_kwargs):
-                pass
-
-            def wait_for_timeout(self, _duration):
-                pass
-
-            def locator(self, selector):
-                self.selected = selector
-                return FakeLocator()
-
-        class FakeBrowser:
-            def new_page(self, **_kwargs):
-                return page
-
-            def close(self):
-                pass
-
-        page = FakePage()
-
-        class FakeChromium:
-            def launch(self, **_kwargs):
-                return FakeBrowser()
-
-        class FakePlaywright:
-            chromium = FakeChromium()
-
-            def __enter__(self):
-                return self
-
-            def __exit__(self, *_args):
-                pass
-
-        with patch("playwright.sync_api.sync_playwright", return_value=FakePlaywright()):
-            with patch("ingest.press.sources.time.sleep"):
-                articles = source.collect()
-
-        self.assertEqual(len(articles), 3)
-        self.assertEqual(page.selected, "#tabFlash a[href]")
+class MaxifootPipelineTests(unittest.TestCase):
+    def test_maxifoot_is_the_only_active_source_for_all_season_months(self):
+        self.assertEqual(len(SOURCES), 12)
+        self.assertTrue(all(isinstance(source, MaxifootArchiveSource) for source in SOURCES))
+        self.assertTrue(all(source.extract_content for source in SOURCES))
         self.assertEqual(
-            [article["url"] for article in articles],
-            [link["url"] for link in links],
+            [source.archive_url.rsplit("-", 1)[-1] for source in SOURCES],
+            [f"{archive_id}.htm" for archive_id, _, _ in MAXIFOOT_ARCHIVE_MONTHS],
+        )
+        self.assertEqual(
+            [archive_id for archive_id, _, _ in MAXIFOOT_ARCHIVE_MONTHS],
+            list(range(29, 17, -1)),
+        )
+        self.assertEqual(SOURCES[0].start_date.isoformat(), "2024-07-01")
+        self.assertEqual(SOURCES[-1].end_date.isoformat(), "2025-06-30")
+        self.assertEqual(
+            [source.start_date.strftime("%Y-%m") for source in SOURCES],
+            [
+                *(f"2024-{month:02d}" for month in range(7, 13)),
+                *(f"2025-{month:02d}" for month in range(1, 7)),
+            ],
         )
 
-    def test_bein_collector_accepts_current_article_paths(self):
-        links = [
-            {
-                "title": "Article",
-                "url": "https://www.beinsports.com/fr-fr/football/articles/article-2026-11-30",
-            },
-            {
-                "title": "Video",
-                "url": "https://www.beinsports.com/fr-fr/football/articles-video/video-2026-11-30",
-            },
-        ]
+    def test_maxifoot_archive_collects_july_2024_articles(self):
+        source = next(
+            source for source in SOURCES if isinstance(source, MaxifootArchiveSource)
+        )
+        html = b"""
+            <a href="/football/article-61978.htm">
+                31/07/2024 - Interview du joueur
+            </a>
+            <a href="/football/article-61979.htm">
+                01/08/2024 - Article hors du mois demand\xc3\xa9
+            </a>
+            <a href="/football/article-66708.htm">Article mis en avant</a>
+        """
+        response = Mock(content=html)
+        response.raise_for_status = Mock()
 
-        class FakeLocator:
-            def evaluate_all(self, _script):
-                return links
+        with patch("ingest.press.sources.requests.get", return_value=response) as get:
+            articles = source.collect()
 
-        class FakePage:
-            def locator(self, _selector):
-                return FakeLocator()
+        get.assert_called_once_with(
+            source.archive_url,
+            headers={"User-Agent": "PressCollector/1.0"},
+            timeout=30,
+        )
+        self.assertEqual(len(articles), 1)
+        self.assertEqual(articles[0]["published"], "2024-07-31")
+        self.assertEqual(articles[0]["title"], "Interview du joueur")
+        self.assertEqual(articles[0]["tags"], ["article", "ligue-1"])
 
-        result = extract_bein_links(FakePage())
-
-        self.assertEqual(list(result), [link["url"] for link in links])
-        self.assertEqual(result[links[0]["url"]]["published"], "2026-11-30")
-        self.assertFalse(result[links[0]["url"]]["is_video"])
-        self.assertTrue(result[links[1]["url"]]["is_video"])
-
-    def test_main_respects_zero_limit_for_bein_source(self):
+    def test_main_extracts_maxifoot_article_content(self):
         article = {"id": "article-1"}
-        source = Mock(name="beIN SPORTS", fetch_mode="requests")
-        source.name = "beIN SPORTS"
+        source = Mock(name="Maxifoot", extract_content=True)
+        source.name = "Maxifoot Ligue 1 Archives 2024-07"
         source.collect.return_value = [article]
 
-        with TemporaryDirectory() as temp_dir:
-            with patch.object(press_main, "SOURCES", [source]), \
-                    patch.object(press_main, "SILVER_DIR", Path(temp_dir)), \
-                    patch.object(press_main, "save_bronze"), \
-                    patch.object(press_main, "extract_article") as extract:
-                press_main.main(limit_per_source=0)
+        store: PressStore = MemoryStore()
+        with patch.object(press_main, "SOURCES", [source]), \
+                patch.object(press_main, "save_bronze"), \
+                patch.object(press_main, "extract_article", return_value={"content": "text"}) as extract, \
+                patch("ingest.press.main.time.sleep"):
+            press_main.main(store=store)
+
+        extract.assert_called_once_with(article, store=store)
+
+    def test_extractor_stores_fetched_content_in_bronze(self):
+        article = {
+            "id": "article-1",
+            "source": "Maxifoot",
+            "url": "https://www.maxifoot.fr/football/article-61978.htm",
+        }
+
+        store = Mock()
+        with patch("ingest.press.extractor.fetch_html", return_value="<html></html>"), \
+                patch("ingest.press.extractor.trafilatura.extract", return_value="Article text"), \
+                patch("ingest.press.extractor.main_video", return_value=None):
+            result = press_extractor.extract_article(article, store=store)
+
+        self.assertEqual(result["content"], "Article text")
+        store.replace_bronze_article.assert_called_once_with(result)
+
+    def test_save_bronze_upserts_articles_to_store(self):
+        store = Mock()
+        articles = [{"id": "article-1"}]
+        source_name = "Maxifoot Ligue 1 Archives 2024-07"
+
+        result = save_bronze(source_name, articles, store=store)
+
+        store.upsert_bronze_list.assert_called_once_with(source_name, articles)
+        store.upsert_bronze_articles.assert_called_once_with(articles)
+        self.assertIs(result, store.upsert_bronze_articles.return_value)
+
+    def test_main_respects_zero_limit_for_maxifoot_source(self):
+        article = {"id": "article-1"}
+        source = Mock(
+            name="Maxifoot Ligue 1 Archives 2024-07",
+            extract_content=True,
+        )
+        source.name = "Maxifoot Ligue 1 Archives 2024-07"
+        source.collect.return_value = [article]
+
+        store: PressStore = MemoryStore()
+        with patch.object(press_main, "SOURCES", [source]), \
+                patch.object(press_main, "save_bronze"), \
+                patch.object(press_main, "extract_article") as extract:
+            press_main.main(limit_per_source=0, store=store)
 
         extract.assert_not_called()
-
-    def test_main_processes_all_articles_returned_by_bein_collector(self):
-        source = next(source for source in SOURCES if source.name == "beIN SPORTS")
-        articles = [{"id": f"article-{index}"} for index in range(13)]
-        output = StringIO()
-
-        with TemporaryDirectory() as temp_dir:
-            with patch("ingest.press.sources.collect_bein", return_value=articles), \
-                    patch.object(press_main, "SOURCES", [source]), \
-                    patch.object(press_main, "SILVER_DIR", Path(temp_dir)), \
-                    patch.object(press_main, "save_bronze"), \
-                    patch.object(press_main, "extract_article", return_value=True) as extract, \
-                    patch("ingest.press.main.time.sleep"), \
-                    redirect_stdout(output):
-                press_main.main()
-
-        self.assertEqual(extract.call_count, 13)
-        self.assertIn("[beIN SPORTS] 13 trouvés, 13/13 extraits", output.getvalue())
 
 
 if __name__ == "__main__":

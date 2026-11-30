@@ -1,12 +1,13 @@
-import json
 import requests
 import trafilatura
 
 if __package__:
-    from .core import SILVER_DIR
+    from .core import PressStore
+    from .storage import get_press_store
     from .video_finder import main_video
 else:
-    from core import SILVER_DIR
+    from core import PressStore
+    from storage import get_press_store
     from video_finder import main_video
 
 HEADERS = {
@@ -23,27 +24,16 @@ session = requests.Session()
 def is_blocked(text):
     return any(m in text[:500] for m in BLOCK_MARKERS)
 
-def fetch_html(url, mode="requests"):
-    if mode == "playwright":
-        from playwright.sync_api import sync_playwright
-
-        with sync_playwright() as p:
-            b = p.chromium.launch(headless=True)
-            try:
-                page = b.new_page(locale="fr-FR")
-                page.goto(url, wait_until="domcontentloaded")
-                page.wait_for_timeout(3000)
-                return page.content()
-            finally:
-                b.close()
+def fetch_html(url):
     r = session.get(url, headers=HEADERS, timeout=30)
     if r.status_code != 200 or is_blocked(r.text):
         raise RuntimeError(f"HTTP {r.status_code} / bloqué")
     return r.text
 
-def extract_article(article, fetch_mode="requests"):
+
+def extract_article(article, store: PressStore | None = None):
     try:
-        html = fetch_html(article["url"], fetch_mode)
+        html = fetch_html(article["url"])
         content = trafilatura.extract(html, include_comments=False,
                                       include_tables=False, include_links=False)
         if not content:
@@ -51,9 +41,9 @@ def extract_article(article, fetch_mode="requests"):
         video = main_video(html, article["url"])
         result = {**article, "content": content, "video": video,
                   "has_video": bool(video), "extraction_status": "success"}
-        (SILVER_DIR / f"{article['id']}.json").write_text(
-            json.dumps(result, ensure_ascii=False, indent=4), encoding="utf-8")
-        return result
     except Exception as e:
         print(f"Extraction ({article['source']}) : {e}")
         return None
+    database = get_press_store() if store is None else store
+    database.replace_bronze_article(result)
+    return result

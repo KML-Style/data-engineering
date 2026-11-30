@@ -1,6 +1,6 @@
-feedparser
 requests
+python-dotenv
+pymongo[srv]
 trafilatura
 beautifulsoup4
 python-dateutil
-playwright

@@ -1,11 +1,11 @@
-import hashlib, json
+import hashlib
 from datetime import datetime, timezone
-from pathlib import Path
 from urllib.parse import urlparse, urlunparse
 
-BRONZE_DIR = Path("bronze"); SILVER_DIR = Path("silver")
-for d in (BRONZE_DIR, SILVER_DIR):
-    d.mkdir(parents=True, exist_ok=True)
+if __package__:
+    from .storage import PressStore, get_press_store
+else:
+    from storage import PressStore, get_press_store
 
 
 def normalize_url(url):
@@ -29,9 +29,13 @@ def make_article(source, url, title=None, published=None, summary=None,
     }
 
 
-def save_bronze(source_name, articles):
-    ts = datetime.now(timezone.utc).strftime("%Y%m%d_%H%M%S")
-    slug = source_name.lower().replace(" ", "_")
-    path = BRONZE_DIR / f"{slug}_{ts}.json"
-    path.write_text(json.dumps(articles, ensure_ascii=False, indent=4), encoding="utf-8")
-    return path
+def save_bronze(
+    source_name,
+    articles,
+    store: PressStore | None = None,
+):
+    database = get_press_store() if store is None else store
+    article_list = list(articles)
+    saved_count = database.upsert_bronze_articles(article_list)
+    database.upsert_bronze_list(source_name, article_list)
+    return saved_count
