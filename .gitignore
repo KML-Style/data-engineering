@@ -1,0 +1,11 @@
+# Secrets: API key and MongoDB credentials
+.env
+
+# Local Python environment and caches
+.venv/
+__pycache__/
+*.pyc
+
+# Raw API-Football data dumps (kept in MongoDB, not in git)
+fixtures.json
+la_liga_2022.json
