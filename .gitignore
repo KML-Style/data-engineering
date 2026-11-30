@@ -1,0 +1,35 @@
+# Secrets and local environment configuration
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# Test and coverage output
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+
+# Airflow local files and logs
+airflow.cfg
+airflow.db
+airflow.db-*
+webserver_config.py
+logs/
+
+# dbt generated files
+/dbt_project/target/
+/dbt_project/logs/
+/dbt_project/.user.yml
+
+# macOS
+.DS_Store
+ingest/seed
+**/__init__.py

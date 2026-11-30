@@ -1,0 +1,27 @@
+name: 'football_banality'
+version: '1.0.0'
+config-version: 2
+
+profile: 'football_banality'
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+
+models:
+  football_banality:
+    silver:
+      +schema: silver
+      +materialized: view
+    gold:
+      +schema: gold
+      +materialized: table
+
+seeds:
+  football_banality:
+    +schema: silver
+    cliche_lexicon:
+      +column_types:
+        cliche_id: integer
+        expression: text
+        language: text
+        word_count: integer

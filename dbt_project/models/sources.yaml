@@ -1,0 +1,9 @@
+version: 2
+
+sources:
+  - name: bronze
+    schema: bronze
+    tables:
+      - name: football_fixtures
+      - name: youtube_videos
+      - name: youtube_video_matches
