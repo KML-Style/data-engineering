@@ -65,10 +65,16 @@ def fixture(fixture_id, league, season, round_name, home, away):
 		"fetched_at": "2026-11-09T16:01:46+00:00",
 		"payload": {
 			"fixture": {"id": fixture_id},
-			"league": {"round": round_name},
+			"league": {"id": int(league), "season": int(season), "round": round_name},
 			"teams": {"home": {"id": home}, "away": {"id": away}},
 		},
 	}
+
+
+def other_loader_fixture(fixture_id, league, season, round_name, home, away):
+	# Same API payload, different wrapper: what another loader wrote into the shared collection.
+	doc = fixture(fixture_id, league, season, round_name, home, away)
+	return {"fixture_id": fixture_id, "batch_date": "2026-11-30", "ingested_at": "2026-11-30T17:22:26+00:00", "payload": doc["payload"]}
 
 
 FIXTURES = [
@@ -353,5 +359,17 @@ check(db[di.TASKS].count_documents({"claimed_until": {"$exists": True}}) == 0, "
 db = fresh_db("t_claims_quota")
 run_main("t_claims_quota", FakeApi(quota_after=2))
 check(db[di.TASKS].count_documents({"claimed_until": {"$exists": True}}) == 0, "quota stop hands the task in hand back")
+
+# --- fixtures written by another loader, without params ------------------------------
+db = MONGO["t_other_loader"]
+db[di.FIXTURES].insert_many([
+	fixture(1001, "39", "2024", "Regular Season - 1", 33, 36),
+	other_loader_fixture(3001, "61", "2024", "Regular Season - 1", 77, 78),
+	other_loader_fixture(3002, "2", "2024", "2nd Qualifying Round", 5003, 5004),
+])
+out, err = run_main("t_other_loader", FakeApi(), "--status")
+check(db[di.TASKS].find_one({"_id": "lineups:000003001"}) is not None, "fixture without params still gets a lineup task")
+check(db[di.TASKS].find_one({"_id": "players:2024:0000077:001"}) is not None, "season is read from the payload")
+check(db[di.TASKS].find_one({"_id": "lineups:000003002"}) is None, "qualifier without params is still skipped")
 
 print("\nALL TESTS PASSED")

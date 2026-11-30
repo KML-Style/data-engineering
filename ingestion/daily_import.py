@@ -274,20 +274,22 @@ def new_task(block, params):
 
 
 def is_qualifier(fixture):
-	return (
-		fixture["params"]["league"] == CHAMPIONS_LEAGUE
-		and fixture["payload"]["league"]["round"] in QUALIFYING_ROUNDS
-	)
+	league = fixture["payload"]["league"]
+	return str(league["id"]) == CHAMPIONS_LEAGUE and league["round"] in QUALIFYING_ROUNDS
 
 
 def seed_tasks(db):
-	"""Create a task for all work implied by the stored fixtures. Existing tasks are left alone."""
+	"""Create a task for all work implied by the stored fixtures. Existing tasks are left alone.
+
+	League and season are read from the API payload, not from the wrapper fields around it,
+	so fixtures written by other loaders (with a different wrapper) work too.
+	"""
 	operations, teams, team_seasons = [], set(), set()
-	projection = {"fixture_id": 1, "params": 1, "payload.league.round": 1, "payload.teams": 1}
+	projection = {"fixture_id": 1, "payload.league": 1, "payload.teams": 1}
 	for fixture in db[FIXTURES].find({"payload": {"$exists": True}}, projection):
 		if is_qualifier(fixture):
 			continue
-		season = int(fixture["params"]["season"])
+		season = int(fixture["payload"]["league"]["season"])
 		operations.append(new_task("lineups", {"fixture_id": fixture["fixture_id"]}))
 		for side in ("home", "away"):
 			team = fixture["payload"]["teams"][side]["id"]
