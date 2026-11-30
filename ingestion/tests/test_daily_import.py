@@ -97,7 +97,8 @@ class FakeResponse:
 
 class FakeApi:
 	def __init__(self, fail_fixtures=(), quota_after=None, fail_all=False, header_remaining=None, pages=None, page_cap=3,
-			status_current=0, status_error=None):
+			status_current=0, status_error=None, keys=("fake-key",)):
+		self.keys = set(keys)
 		self.pages = pages or PLAYER_PAGES
 		self.page_cap = page_cap  # like the free plan; None acts like a paid plan
 		self.status_current = status_current
@@ -110,7 +111,7 @@ class FakeApi:
 		self.header_remaining = header_remaining
 
 	def __call__(self, url, params, headers, timeout):
-		assert headers["x-apisports-key"] == "fake-key"
+		assert headers["x-apisports-key"] in self.keys, "unexpected API key"
 		path = url.replace(di.API_BASE, "")
 		if path == "/status":
 			self.status_calls.append(dict(params))
@@ -144,11 +145,12 @@ class FakeApi:
 		raise AssertionError(f"unexpected path {path}")
 
 
-def run_main(db_name, api, *extra, day="2026-11-30"):
+def run_main(db_name, api, *extra, day="2026-11-30", key="fake-key"):
 	argv = ["daily_import.py", "--mongo-uri", "mongodb://fake-host-not-real", "--mongo-database", db_name, *extra]
 	out = io.StringIO()
 	err = io.StringIO()
-	with mock.patch.object(di, "MongoClient", ClientProxy), \
+	with mock.patch.dict(os.environ, {"APISPORTS_API_KEY": key}), \
+		mock.patch.object(di, "MongoClient", ClientProxy), \
 		mock.patch.object(di, "get", api), \
 		mock.patch.object(di.time, "sleep", lambda seconds: None), \
 		mock.patch.object(di, "utc_day", lambda: day), \
@@ -162,6 +164,11 @@ def fresh_db(name):
 	db = MONGO[name]
 	db[di.FIXTURES].insert_many([dict(f) for f in FIXTURES])
 	return db
+
+
+def usage(db, key="fake-key", day="2026-11-30"):
+	doc = db[di.USAGE].find_one({"_id": f"{day}:{di.key_fingerprint(key)}"})
+	return doc["requests"] if doc else 0
 
 
 def check(condition, message):
@@ -199,7 +206,7 @@ check(tasks.count_documents({"status": "pending"}) == 0, "every task is done")
 check(db[di.LINEUPS].count_documents({}) == 4 and db[di.MATCH_DETAILS].count_documents({}) == 4, "4 lineup and 4 match-detail documents")
 check(db[di.PLAYERS].count_documents({}) == 18, f"18 player documents including pages 2-3: {db[di.PLAYERS].count_documents({})}")
 check(db[di.COACHES].count_documents({}) == 3, "3 coaches, shared coach stored once")
-check(db[di.USAGE].find_one({"_id": "2026-11-30"})["requests"] == 17, "17 requests counted for the day")
+check(usage(db) == 17, "17 requests counted for the day")
 lineup = db[di.LINEUPS].find_one({"fixture_id": 1001})
 check(lineup["params"] == {"id": "1001"} and lineup["source"] == "api-football" and isinstance(lineup["payload"], list), "lineup document uses the wrapped format")
 details = db[di.MATCH_DETAILS].find_one({"fixture_id": 1001})
@@ -219,7 +226,7 @@ db = fresh_db("t_quota")
 api = FakeApi(quota_after=5)
 out, err = run_main("t_quota", api)
 check(len(api.calls) == 6 and "quota is used up" in err, f"run stops when the API reports the daily limit: {len(api.calls)} calls")
-check(db[di.USAGE].find_one({"_id": "2026-11-30"})["requests"] == 100, "day marked as used up")
+check(usage(db) == 100, "day marked as used up")
 api = FakeApi()
 run_main("t_quota", api)
 check(api.calls == [], "same day rerun sends nothing")
@@ -282,9 +289,9 @@ fresh_db("t_account")
 api = FakeApi()
 out, err = run_main("t_account", api, "--max-requests", "1")
 check(len(api.status_calls) == 1, "each run asks /status once")
-check("API key ...-key: Free plan, 0 of 100 requests used today" in out and "this script has counted 0 today" in out, f"startup line shows the masked key and both counts: {out.splitlines()[:1]}")
+check("API key ...-key: Free plan, 0 of 100 requests used today" in out and "this script has counted 0 today for this key" in out, f"startup line shows the masked key and both counts: {out.splitlines()[:1]}")
 check("fake-key" not in out + err, "the full key is never printed")
-check(MONGO["t_account"][di.USAGE].find_one({"_id": "2026-11-30"})["requests"] == 1, "/status is not counted as a request")
+check(usage(MONGO["t_account"]) == 1, "/status is not counted as a request")
 
 fresh_db("t_account_low")
 api = FakeApi(status_current=99)
@@ -304,5 +311,47 @@ check("could not read the account status" in out and len(api.calls) == 17, f"/st
 api = FakeApi()
 run_main("t_account", api, "--status")
 check(api.status_calls == [] and api.calls == [], "--status sends no requests at all, not even /status")
+
+fresh_db("t_account_limit")
+api = FakeApi(status_error={"requests": "You have reached the request limit for the day"})
+out, err = run_main("t_account_limit", api)
+check("this account has no requests left today" in out and api.calls == [], "account at its limit: says so plainly and sends nothing")
+check(usage(MONGO["t_account_limit"]) == 100, "account at its limit: its counter is marked full")
+
+# --- two keys, two machines, one database ----------------------------------------
+db = fresh_db("t_keys")
+both = ("key-of-you-1111", "key-of-friend-2222")
+api_you = FakeApi(keys=both)
+run_main("t_keys", api_you, "--daily-limit", "3", key=both[0])
+check(len(api_you.calls) == 3 and usage(db, both[0]) == 3, "your key spends its own 3")
+api_you = FakeApi(keys=both)
+run_main("t_keys", api_you, "--daily-limit", "3", key=both[0])
+check(api_you.calls == [], "your key used up: same-day rerun sends nothing")
+api_friend = FakeApi(keys=both)
+out, err = run_main("t_keys", api_friend, "--daily-limit", "3", key=both[1])
+check(len(api_friend.calls) == 3 and usage(db, both[1]) == 3, "friend's key has its own counter and spends its own 3")
+check(not {repr(c) for c in api_you.calls} & {repr(c) for c in api_friend.calls}, "the second key fetched new work, not the same tasks")
+check("key ...1111: 3 of 3" in out and "key ...2222: 3 of 3 (this run's key)" in out, "status lists today's usage per key")
+stored = str(list(db[di.USAGE].find()))
+check(not any(k in stored for k in both), "the database stores a fingerprint of each key, never the key itself")
+
+# --- reservations: another machine's task is skipped until it expires ----------------
+db = fresh_db("t_claims")
+run_main("t_claims", FakeApi(), "--max-requests", "0")  # creates the tasks, sends nothing
+future = di.timestamp(di.utc_now() + di.timedelta(minutes=5))
+db[di.TASKS].update_one({"_id": "lineups:000000900"}, {"$set": {"claimed_by": "other-run", "claimed_until": future}})
+api = FakeApi()
+run_main("t_claims", api, "--max-requests", "1")
+check(api.calls == [("/fixtures", {"id": 1001})], f"task reserved by another run is skipped: {api.calls}")
+past = di.timestamp(di.utc_now() - di.timedelta(minutes=1))
+db[di.TASKS].update_one({"_id": "lineups:000000900"}, {"$set": {"claimed_until": past}})
+api = FakeApi()
+run_main("t_claims", api, "--max-requests", "1")
+check(api.calls == [("/fixtures", {"id": 900})], f"expired reservation is taken over: {api.calls}")
+check(db[di.TASKS].count_documents({"claimed_until": {"$exists": True}}) == 0, "finished tasks keep no reservation")
+
+db = fresh_db("t_claims_quota")
+run_main("t_claims_quota", FakeApi(quota_after=2))
+check(db[di.TASKS].count_documents({"claimed_until": {"$exists": True}}) == 0, "quota stop hands the task in hand back")
 
 print("\nALL TESTS PASSED")

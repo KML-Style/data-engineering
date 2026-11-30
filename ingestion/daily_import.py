@@ -14,8 +14,12 @@ fill up together and finish around the same day. Champions League qualifying
 rounds are skipped.
 
 Progress is kept in MongoDB (import_tasks and api_usage), so the script can be
-stopped and rerun at any time: finished work is never requested again, and
-requests are counted per UTC day so several runs in one day stay under the limit.
+stopped and rerun at any time: finished work is never requested again.
+
+Requests are counted per UTC day and per API key, so several runs with the same
+key stay under that account's limit. Runs with different keys, on different
+machines, can share one database at the same time: each run reserves a task
+before fetching it, so no two runs fetch the same thing.
 
 Usage:
   python daily_import.py                    spend today's remaining quota
@@ -27,14 +31,16 @@ On a paid plan:
 """
 
 import argparse
+import hashlib
 import math
 import os
 import sys
 import time
-from datetime import datetime, timezone
+import uuid
+from datetime import datetime, timedelta, timezone
 
 from dotenv import load_dotenv
-from pymongo import MongoClient, ReplaceOne, UpdateOne
+from pymongo import MongoClient, ReplaceOne, ReturnDocument, UpdateOne
 from pymongo.errors import PyMongoError
 from requests import RequestException, get
 
@@ -48,6 +54,7 @@ MAX_ATTEMPTS = 3  # per task, counted across runs
 MAX_CONSECUTIVE_FAILURES = 3  # stop the run: the problem is bigger than one task
 DEFAULT_PAGES_PER_TEAM = 3  # player pages per team-season, until real totals are known
 FREE_PLAN_MAX_PAGE = 3  # the free plan rejects /players pages above 3
+CLAIM_MINUTES = 15  # a task reserved by one run is skipped by other runs for this long
 
 CHAMPIONS_LEAGUE = "2"
 QUALIFYING_ROUNDS = {
@@ -84,11 +91,27 @@ def utc_day():
 	return utc_now().strftime("%Y-%m-%d")
 
 
+def timestamp(moment):
+	# Always with microseconds, so stored timestamps compare correctly as strings.
+	return moment.isoformat(timespec="microseconds")
+
+
+def key_fingerprint(api_key):
+	"""Short one-way ID for an API key: the database never stores the key itself."""
+	return hashlib.sha256(api_key.encode()).hexdigest()[:12] if api_key else None
+
+
+def key_hint(api_key):
+	return "..." + api_key[-4:] if api_key else "no key"
+
+
 class ApiClient:
-	"""Paces requests and counts each one against today's quota before sending it."""
+	"""Paces requests and counts each one against this key's quota for today before sending it."""
 
 	def __init__(self, api_key, db, daily_limit, max_requests=None):
 		self.api_key = api_key
+		self.key_id = key_fingerprint(api_key)
+		self.key_hint = key_hint(api_key)
 		self.usage = db[USAGE]
 		self.daily_limit = daily_limit
 		self.run_left = max_requests
@@ -96,9 +119,24 @@ class ApiClient:
 		self.header_day = None
 		self.last_sent = None
 
+	def _usage_id(self):
+		return f"{utc_day()}:{self.key_id}"
+
+	def _update_usage(self, update):
+		day = utc_day()
+		update = {**update, "$setOnInsert": {"day": day, "key": self.key_id, "key_hint": self.key_hint}}
+		self.usage.update_one({"_id": self._usage_id()}, update, upsert=True)
+
 	def used_today(self):
-		doc = self.usage.find_one({"_id": utc_day()})
+		if not self.key_id:
+			return 0
+		doc = self.usage.find_one({"_id": self._usage_id()})
 		return doc["requests"] if doc else 0
+
+	def _mark_used_up(self):
+		self._update_usage({"$max": {"requests": self.daily_limit}})
+		self.header_left = 0
+		self.header_day = utc_day()
 
 	def left(self):
 		left = self.daily_limit - self.used_today()
@@ -132,9 +170,7 @@ class ApiClient:
 			self._read_quota_header(response.headers)
 			errors = body.get("errors") or {}
 			if isinstance(errors, dict) and "requests" in errors:
-				self.usage.update_one(
-					{"_id": utc_day()}, {"$max": {"requests": self.daily_limit}}, upsert=True
-				)
+				self._mark_used_up()
 				raise QuotaUsedUp(f"the API says today's quota is used up: {errors['requests']}")
 			if isinstance(errors, dict) and "rateLimit" in errors:
 				error = f"per-minute limit hit: {errors['rateLimit']}"
@@ -150,7 +186,7 @@ class ApiClient:
 
 		/status is not counted against the daily quota, so it is not counted here either.
 		"""
-		masked = "..." + self.api_key[-4:]
+		masked = self.key_hint
 		used = self.used_today()
 		self._pace()
 		try:
@@ -162,8 +198,16 @@ class ApiClient:
 			)
 			response.raise_for_status()
 			body = response.json()
-			if body.get("errors"):
-				raise ValueError(body["errors"])
+			errors = body.get("errors")
+			if isinstance(errors, dict) and "requests" in errors:
+				self._mark_used_up()
+				print(
+					f"API key {masked}: this account has no requests left today, "
+					f"API-Football says: {errors['requests']}"
+				)
+				return
+			if errors:
+				raise ValueError(errors)
 			info = body["response"]
 			plan = info["subscription"]["plan"]
 			current = int(info["requests"]["current"])
@@ -173,7 +217,7 @@ class ApiClient:
 			return
 		print(
 			f"API key {masked}: {plan} plan, {current} of {limit_day} requests used today by "
-			f"API-Football's count; this script has counted {used} today (shared across keys)."
+			f"API-Football's count; this script has counted {used} today for this key."
 		)
 		self.header_left = max(limit_day - current, 0)
 		self.header_day = utc_day()
@@ -186,11 +230,7 @@ class ApiClient:
 		self.last_sent = time.monotonic()
 
 	def _count(self):
-		self.usage.update_one(
-			{"_id": utc_day()},
-			{"$inc": {"requests": 1}, "$set": {"updated_at": utc_now().isoformat()}},
-			upsert=True,
-		)
+		self._update_usage({"$inc": {"requests": 1}, "$set": {"updated_at": utc_now().isoformat()}})
 		if self.run_left is not None:
 			self.run_left -= 1
 		if self.header_left is not None:
@@ -337,10 +377,40 @@ def envelope(endpoint, params, fetched_at, **keys):
 	}
 
 
+UNCLAIM = {"claimed_by": "", "claimed_until": ""}
+
+
+def claim_tasks(db, block, size, skip, max_page, run_id):
+	"""Reserve up to `size` pending tasks for this run, so runs on other machines skip them.
+
+	A reservation expires after CLAIM_MINUTES, so tasks held by a run that crashed come back.
+	"""
+	now = utc_now()
+	query = {
+		**pending_filter(block, skip, max_page),
+		"$or": [{"claimed_until": {"$exists": False}}, {"claimed_until": {"$lt": timestamp(now)}}],
+	}
+	reservation = {"claimed_by": run_id, "claimed_until": timestamp(now + timedelta(minutes=CLAIM_MINUTES))}
+	claimed = []
+	for _ in range(size):
+		task = db[TASKS].find_one_and_update(
+			query, {"$set": reservation}, sort=[("_id", 1)], return_document=ReturnDocument.AFTER
+		)
+		if task is None:
+			break
+		claimed.append(task)
+	return claimed
+
+
+def release_claims(db, tasks):
+	if tasks:
+		db[TASKS].update_many({"_id": {"$in": [task["_id"] for task in tasks]}}, {"$unset": UNCLAIM})
+
+
 def mark_done(db, tasks, extra=None):
 	db[TASKS].update_many(
 		{"_id": {"$in": [task["_id"] for task in tasks]}},
-		{"$set": {"status": "done", "done_at": utc_now().isoformat(), **(extra or {})}},
+		{"$set": {"status": "done", "done_at": utc_now().isoformat(), **(extra or {})}, "$unset": UNCLAIM},
 	)
 
 
@@ -350,6 +420,7 @@ def record_failure(db, tasks, error):
 		{
 			"$inc": {"attempts": 1},
 			"$set": {"last_error": str(error)[:500], "last_attempt_at": utc_now().isoformat()},
+			"$unset": UNCLAIM,
 		},
 	)
 
@@ -455,6 +526,7 @@ def run(db, client, fixtures_per_request, max_page):
 	failed = 0
 	failed_this_run = set()
 	consecutive_failures = 0
+	run_id = uuid.uuid4().hex[:8]
 	while True:
 		budget = client.left()
 		remaining = remaining_requests(db, fixtures_per_request, max_page)
@@ -469,14 +541,13 @@ def run(db, client, fixtures_per_request, max_page):
 		progress = False
 		for block in interleave(shares):
 			size = fixtures_per_request if block == "lineups" else 1
-			tasks = list(
-				db[TASKS].find(pending_filter(block, failed_this_run, max_page)).sort("_id", 1).limit(size)
-			)
+			tasks = claim_tasks(db, block, size, failed_this_run, max_page, run_id)
 			if not tasks:
 				continue
 			try:
 				summary = HANDLERS[block](db, client, tasks)
 			except QuotaUsedUp as exc:
+				release_claims(db, tasks)
 				print(f"Stopping: {exc}", file=sys.stderr)
 				return succeeded, failed
 			except (ApiError, KeyError, TypeError, ValueError) as exc:
@@ -492,6 +563,9 @@ def run(db, client, fixtures_per_request, max_page):
 					)
 					return succeeded, failed
 				continue
+			except BaseException:
+				release_claims(db, tasks)  # Ctrl+C or a crash: hand the tasks back right away
+				raise
 			succeeded[block] += 1
 			consecutive_failures = 0
 			progress = True
@@ -525,7 +599,14 @@ def print_status(db, client, fixtures_per_request, daily_limit, max_page):
 	left = sum(remaining_requests(db, fixtures_per_request, max_page).values())
 	days = math.ceil(left / daily_limit) if left else 0
 	print(f"About {left} requests left: roughly {days} more days at {daily_limit} a day.")
-	print(f"Requests counted today (UTC): {client.used_today()} of {daily_limit}")
+	today = list(db[USAGE].find({"day": utc_day()}).sort("_id", 1))
+	if not today:
+		print("Requests counted today (UTC): none yet")
+	else:
+		print("Requests counted today (UTC), per API key:")
+		for doc in today:
+			mine = " (this run's key)" if doc.get("key") == client.key_id else ""
+			print(f"  key {doc.get('key_hint', '?')}: {doc['requests']} of {daily_limit}{mine}")
 
 	for name in (LINEUPS, MATCH_DETAILS, PLAYERS, COACHES):
 		print(f"  {name}: {db[name].count_documents({})} documents")
