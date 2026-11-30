@@ -1,0 +1,12 @@
+football_banality:
+  target: dev
+  outputs:
+    dev:
+      type: postgres
+      host: "{{ env_var('DW_HOST') }}"
+      port: "{{ env_var('DW_PORT') | int }}"
+      user: "{{ env_var('DW_USER') }}"
+      pass: "{{ env_var('DW_PASSWORD') }}"
+      dbname: "{{ env_var('DW_DB') }}"
+      schema: public
+      threads: 4

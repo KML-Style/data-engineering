@@ -1,0 +1,131 @@
+version: 2
+
+models:
+  - name: dim_person
+    description: "Speaker dimension with an unknown member until speaker attribution is available."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+      - name: firstname
+        data_tests:
+          - not_null
+      - name: name
+        data_tests:
+          - not_null
+
+  - name: fact_declaration
+    description: "One row per transcript and linked fixture, with its cliché metrics."
+    columns:
+      - name: id
+        description: "Stable key derived from the video and fixture identifiers."
+        data_tests:
+          - unique
+          - not_null
+      - name: banality_index
+        description: "Ratio of cliché words to total words."
+        data_tests:
+          - not_null
+      - name: person_id
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_person')
+              field: id
+      - name: game_id
+        data_tests:
+          - relationships:
+              to: ref('dim_game')
+              field: id
+      - name: club_id
+        data_tests:
+          - relationships:
+              to: ref('dim_club')
+              field: id
+      - name: competition_id
+        data_tests:
+          - relationships:
+              to: ref('dim_competition')
+              field: id
+      - name: media_id
+        data_tests:
+          - relationships:
+              to: ref('dim_media')
+              field: id
+      - name: date_id
+        data_tests:
+          - relationships:
+              to: ref('dim_date')
+              field: id
+
+  - name: dim_game
+    description: "Dimension table of football matches from API-Football."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_club
+    description: "Dimension table of football clubs."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_competition
+    description: "Dimension table of football competitions."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_media
+    description: "Dimension table of media outlets / YouTube channels."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_date
+    description: "Calendar dates observed in match fixtures or video uploads."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: dim_cliche
+    description: "Reference list of football cliché expressions."
+    columns:
+      - name: id
+        data_tests:
+          - unique
+          - not_null
+      - name: cliche_id
+        data_tests:
+          - unique
+          - not_null
+
+  - name: association_declaration_cliche
+    description: "Cliché occurrences associated with each video-match declaration."
+    columns:
+      - name: declaration_id
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('fact_declaration')
+              field: id
+      - name: cliche_id
+        data_tests:
+          - not_null
+          - relationships:
+              to: ref('dim_cliche')
+              field: cliche_id
+      - name: occurrences
+        data_tests:
+          - not_null
