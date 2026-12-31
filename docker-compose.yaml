@@ -7,6 +7,7 @@ x-airflow-common: &airflow-common
   volumes:
     - ./dags:/opt/airflow/dags
     - ./ingest:/opt/airflow/ingest
+    - ./ai_backend:/opt/airflow/ai_backend
     - ./dbt_project:/opt/airflow/dbt_project
   depends_on:
     postgres_airflow:

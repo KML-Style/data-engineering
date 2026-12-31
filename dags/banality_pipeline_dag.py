@@ -2,10 +2,12 @@ from datetime import datetime, timedelta
 from airflow import DAG
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
+from airflow.utils.trigger_rule import TriggerRule
 
 from ingest.api_football.fetch_api_football import fetch_fixtures_to_mongo
 from ingest.youtube.fetch_youtube import main as run_youtube_ingest
 from ingest.mongo_to_postgres import export_mongo_to_postgres, run_bronze_quality_checks
+from ai_backend.services.cliche_extractor import run_ai_cliche_extraction
 
 default_args = {
     "owner": "group_1_insa",
@@ -71,6 +73,12 @@ with DAG(
     t_dbt_seed = BashOperator(
         task_id="dbt_seed_reference_data",
         bash_command="cd /opt/airflow/dbt_project && dbt seed --profiles-dir .",
+        trigger_rule=TriggerRule.ALL_DONE,
+    )
+
+    t_ai_cliche_extraction = PythonOperator(
+        task_id="extract_cliches_with_ai",
+        python_callable=run_ai_cliche_extraction,
     )
 
     t_dbt_test = BashOperator(
@@ -83,6 +91,7 @@ with DAG(
         >> t_youtube
         >> t_mongo_to_pg
         >> t_dq_bronze
+        >> t_ai_cliche_extraction
         >> t_dbt_seed
         >> t_dbt_run
         >> t_dbt_test

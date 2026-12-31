@@ -3,3 +3,5 @@ python-dotenv>=1.0
 youtube-transcript-api>=1.0,<2.0
 langdetect
 pymongo
+openai>=1.0,<2.0
+pydantic
