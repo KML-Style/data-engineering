@@ -87,7 +87,13 @@ AIRFLOW__CORE__EXECUTOR=LocalExecutor
 AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=<your_sql_connection>
 AIRFLOW__CORE__LOAD_EXAMPLES=False
 AIRFLOW__WEBSERVER__SECRET_KEY=<your_secret_key>
+LLM_API_KEY=<your-model-api-key>
+LLM_BASE_URL=https://ollama-ui.pagoda.liris.cnrs.fr/api
+LLM_MODEL=llama3:70b
+LLM_MAX_TRANSCRIPTS=5
 ```
+
+The AI extraction step calls an OpenAI-compatible chat-completions API; keep the key only in `.env`, never in source code.
 
 For the locally run Streamlit dashboard, optionally set `STREAMLIT_DW_HOST=localhost` and
 `STREAMLIT_DW_PORT=5433`; the Compose service exposes the warehouse on port `5433`.
@@ -108,6 +114,33 @@ docker compose up -d --build
      "youtube_limit": 5
    }
    ```
+
+The DAG now runs AI cliché extraction after loading YouTube transcripts into PostgreSQL. It processes at most five pending transcripts per run, oldest first; set `LLM_MAX_TRANSCRIPTS=0` for no cap. Successful results are cached by video, transcript content, model, API endpoint, and prompt version, so unchanged transcripts are not sent to the model again. Quotes are matched case- and whitespace-insensitively, but the stored quote and positions always come from the original transcript; unverifiable model quotes are skipped, logged, and counted in `silver.ai_cliche_extractions.invalid_quote_count`.
+
+The official Gold (`fact_declaration`, `association_declaration_cliche`, `dim_cliche`) remains based on deterministic lexicon matching and is the reliable baseline for Q1–Q5 in Streamlit. AI extraction (`silver.ai_cliche_extractions` / `int_ai_cliche_matches`) is an exploratory enrichment path: **the AI detects expressions outside the lexicon (discovery of new clichés) and is compared with the baseline, without contaminating production KPIs.** The Streamlit tab **“Benchmark : Lexique vs IA”** reports the citation verification rate and the number of AI occurrences absent from the lexicon; the Silver comparison model also exposes these metrics per video.
+
+### Run YouTube ingestion locally
+From the repository root, run the module with `-m` so Python can resolve the `ingest` package:
+
+```bash
+python -m ingest.youtube.fetch_youtube --help
+```
+
+For example, preview the selected matches and YouTube search queries with:
+
+```bash
+python -m ingest.youtube.fetch_youtube --league 61 --season 2024 --dry-run
+```
+
+To actually search YouTube and save the results to MongoDB (here, for up to five matches):
+
+```bash
+python -m ingest.youtube.fetch_youtube --league 61 --season 2024 --limit 5
+```
+
+This requires `YOUTUBE_API_KEY` and `MONGO_URI` in the root `.env` file, and the selected matches must already be present in MongoDB. Omit `--limit 5` to process all matching matches.
+
+Avoid running `python ingest/youtube/fetch_youtube.py` directly; in that mode Python searches from the script's directory and may not find the repository-level `ingest` package.
 
 ### 4. Run Analytical SQL Queries
 ```bash

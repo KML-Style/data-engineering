@@ -7,3 +7,7 @@ sources:
       - name: football_fixtures
       - name: youtube_videos
       - name: youtube_video_matches
+  - name: silver
+    schema: silver
+    tables:
+      - name: ai_cliche_extractions

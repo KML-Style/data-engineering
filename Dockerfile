@@ -8,4 +8,6 @@ RUN pip install --no-cache-dir \
     psycopg2-binary==2.9.9 \
     requests==2.32.3 \
     python-dotenv==1.0.1 \
+    "openai>=1.0,<2.0" \
+    pydantic \
     "youtube-transcript-api>=1.0,<2.0"
